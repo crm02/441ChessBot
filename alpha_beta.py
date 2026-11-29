@@ -1,111 +1,231 @@
 import chess
+import chess.polyglot
 from search import evaluate_board
-# A large value so checkmate is always better than gaining pieces.
+
+# Each entry contains: (depth, score, flag, best_move).
+transposition_table = {}
+EXACT = "EXACT"
+LOWER_BOUND = "LOWER_BOUND"
+UPPER_BOUND = "UPPER_BOUND"
+
+MAX_TABLE_ENTRIES = 200_000
 MATE_SCORE = 100000
+MATE_THRESHOLD = 90000
+
 PIECE_VALUES = {
-        chess.PAWN: 1,
-        chess.KNIGHT: 3,
-        chess.BISHOP: 3,
-        chess.ROOK: 5,
-        chess.QUEEN: 9,
-        chess.KING: 20,
-        }
-def order_moves(board):
+    chess.PAWN: 1,
+    chess.KNIGHT: 3,
+    chess.BISHOP: 3,
+    chess.ROOK: 5,
+    chess.QUEEN: 9,
+    chess.KING: 20,
+}
 
+
+def get_board_hash(board: chess.Board):
+    return chess.polyglot.zobrist_hash(board)
+
+
+def get_table_key(board):
+    # The halfmove clock matters for the automatic 75-move draw.
+    # Repetition history is not part of this key (see note below).
+    return get_board_hash(board), board.halfmove_clock
+
+
+def score_to_table(score, depth):
+    # Original mate scores include remaining search depth.
+    # Remove that depth so a cached mate score is relative to this position.
+    if score >= MATE_THRESHOLD:
+        return score - depth
+    if score <= -MATE_THRESHOLD:
+        return score + depth
+    return score
+
+
+def score_from_table(score, depth):
+    if score >= MATE_THRESHOLD:
+        return score + depth
+    if score <= -MATE_THRESHOLD:
+        return score - depth
+    return score
+
+
+def store_entry(key, depth, score, flag, best_move):
+    old = transposition_table.get(key)
+    if old is not None:
+        old_depth, _, old_flag, _ = old
+        # Prefer deeper entries, and exact scores at the same depth.
+        if old_depth > depth:
+            return
+        if old_depth == depth and old_flag == EXACT and flag != EXACT:
+            return
+    elif len(transposition_table) >= MAX_TABLE_ENTRIES:
+        return
+
+    transposition_table[key] = (
+        depth, score_to_table(score, depth), flag, best_move
+    )
+
+
+def order_moves(board, tt_move=None):
     def move_score(move):
-        score = 0
+        # Try the best move from an earlier search first.
+        if move == tt_move:
+            return 10000
 
+        score = 0
         if board.is_capture(move):
             attacker = board.piece_type_at(move.from_square)
-
             if board.is_en_passant(move):
                 victim = chess.PAWN
             else:
                 victim = board.piece_type_at(move.to_square)
-
-            score += (
-                100 + 
-                10 * PIECE_VALUES[victim]
-                - PIECE_VALUES[attacker]
-            )
+            score += 100 + 10 * PIECE_VALUES[victim] - PIECE_VALUES[attacker]
 
         if move.promotion:
             score += 100 + PIECE_VALUES[move.promotion]
 
         return score
 
-    return sorted(
-        board.legal_moves,
-        key=move_score,
-        reverse=True
-    )
+    return sorted(board.legal_moves, key=move_score, reverse=True)
+
 
 def alpha_beta(board, depth, alpha, beta, maxNode):
-    """Return the best score using minimax with alpha-beta pruning."""
-    # Checkmate and draws need to be checked before evaluating material.
+    """Return the best score using minimax, alpha-beta and a TT."""
+    # Check actual game-ending conditions before accepting cached scores.
     outcome = board.outcome()
     if outcome is not None:
         if outcome.winner == chess.WHITE:
             return MATE_SCORE + depth
-
         if outcome.winner == chess.BLACK:
             return -MATE_SCORE - depth
-
         return 0
 
+    # Material evaluation is cheap; avoid hashing ordinary leaf nodes.
     if depth <= 0:
         return evaluate_board(board)
 
-    if maxNode:  # White tries to get the highest score.
-        best = float("-inf")
-        for move in order_moves(board):
-            board.push(move)
-            try:
-                score = alpha_beta(board, depth - 1, alpha, beta, False)
-            finally:
-                board.pop()
-            best = max(best, score)
-            alpha = max(alpha, best)
-            if beta <= alpha:
-                break  # Remaining moves cannot improve this result.
-        return best
-    else:  # Black tries to get the lowest score.
-        best = float("inf")
-        for move in order_moves(board):
-            board.push(move)
-            try:
-                score = alpha_beta(board, depth - 1, alpha, beta, True)
-            finally:
-                board.pop()
-            best = min(best, score)
-            beta = min(beta, best)
-            if beta <= alpha:
-                break
-        return best
-def find_best_move_alpha_beta(board, depth):
-    """Choose and return a legal chess.Move for the current player."""
-    if depth < 1:
-        raise ValueError("Depth must be at least 1.")
-    if board.is_game_over():
-        return None
+    alpha_original = alpha
+    beta_original = beta
+
+    key = get_table_key(board)
+    entry = transposition_table.get(key)
+    tt_move = None
+
+    if entry is not None:
+        stored_depth, stored_score, flag, tt_move = entry
+        if stored_depth >= depth:
+            score = score_from_table(stored_score, depth)
+
+            if flag == EXACT:
+                return score
+            if flag == LOWER_BOUND and score >= beta:
+                return score
+            if flag == UPPER_BOUND and score <= alpha:
+                return score
+
+        # Even when we cannot reuse the score, tt_move helps move ordering.
+
+    best = float("-inf") if maxNode else float("inf")
     best_move = None
-    maxNode = board.turn == chess.WHITE
-    alpha = float("-inf")
-    beta = float("inf")
-    best = alpha if maxNode else beta
-    for move in order_moves(board):
+
+    for move in order_moves(board, tt_move):
         board.push(move)
         try:
             score = alpha_beta(board, depth - 1, alpha, beta, not maxNode)
         finally:
             board.pop()
-        if best_move is None or (maxNode and score > best) or (not maxNode and score < best):
+
+        if best_move is None or (maxNode and score > best) or (
+            not maxNode and score < best
+        ):
             best = score
             best_move = move
+
         if maxNode:
             alpha = max(alpha, best)
         else:
             beta = min(beta, best)
+
+        if beta <= alpha:
+            break
+
+    # Classify the result using the original search window.
+    if best <= alpha_original:
+        flag = UPPER_BOUND
+    elif best >= beta_original:
+        flag = LOWER_BOUND
+    else:
+        flag = EXACT
+
+    store_entry(key, depth, best, flag, best_move)
+    return best
+
+
+def find_best_move_alpha_beta(board, depth, *, clear_table=True):
+    """Choose a legal chess.Move for the current player."""
+    if depth < 1:
+        raise ValueError("Depth must be at least 1.")
+
+    if clear_table:
+        transposition_table.clear()
+
+    if board.is_game_over():
+        return None
+
+    key = get_table_key(board)
+    entry = transposition_table.get(key)
+    tt_move = entry[3] if entry is not None else None
+
+    best_move = None
+    maxNode = board.turn == chess.WHITE
+    alpha = float("-inf")
+    beta = float("inf")
+    best = alpha if maxNode else beta
+
+    for move in order_moves(board, tt_move):
+        board.push(move)
+        try:
+            score = alpha_beta(board, depth - 1, alpha, beta, not maxNode)
+        finally:
+            board.pop()
+
+        if best_move is None or (maxNode and score > best) or (
+            not maxNode and score < best
+        ):
+            best = score
+            best_move = move
+
+        if maxNode:
+            alpha = max(alpha, best)
+        else:
+            beta = min(beta, best)
+
+    # The root was searched with a full window.
+    store_entry(key, depth, best, EXACT, best_move)
     return best_move
-# Optional alias if the group prefers camelCase names like minMax.
+
+
+def iterative_deepening(board: chess.Board, max_depth):
+    if max_depth < 1:
+        raise ValueError("Depth must be at least 1.")
+
+    transposition_table.clear()
+    best_move = None
+    for depth in range(1, max_depth + 1):
+        best_move = find_best_move_alpha_beta(
+            board, depth, clear_table=False
+        )
+        if best_move is None:
+            break
+
+    return best_move
+
+
+# Optional alias retained for compatibility.
 alphaBeta = alpha_beta
+
+# Note: Like a basic chess-engine TT, this key does not encode the
+# full repetition history. Outcome checks still recognize actual terminal
+# draws, but cached nonterminal scores may depend on a different path.
+
