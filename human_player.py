@@ -1,4 +1,5 @@
 import chess
+from display import display_board
 
 HELP_TEXT = """
 Enter moves like e4, Nf3, O-O or e2e4
@@ -21,7 +22,7 @@ def parse_move(board, text):
     return None
 
 
-def get_human_move(board):
+def get_human_move(board: chess.Board, human_color):
     while True:
         side = "White" if board.turn == chess.WHITE else "Black"
         text = input(f"{side} to move: ").strip()
@@ -45,7 +46,7 @@ def get_human_move(board):
             if len(board.move_stack) >= 2:
                 board.pop()
                 board.pop()
-                print(board, "\n")
+                display_board(board, board.turn)
             else:
                 print("Nothing to undo.\n")
             continue

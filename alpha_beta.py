@@ -1,6 +1,13 @@
 import chess
+import time
 import chess.polyglot
 from search import evaluate_board
+
+class SearchTimeout(Exception):
+    pass
+def check_timeout(deadline):
+    if time.perf_counter() >= deadline:
+        raise SearchTimeout()
 
 # Each entry contains: (depth, score, flag, best_move).
 transposition_table = {}
@@ -90,8 +97,10 @@ def order_moves(board, tt_move=None):
     return sorted(board.legal_moves, key=move_score, reverse=True)
 
 
-def alpha_beta(board, depth, alpha, beta, maxNode):
+def alpha_beta(board, depth, alpha, beta, maxNode, deadline = float("inf")):
     """Return the best score using minimax, alpha-beta and a TT."""
+    check_timeout(deadline)
+
     # Check actual game-ending conditions before accepting cached scores.
     outcome = board.outcome()
     if outcome is not None:
@@ -132,7 +141,7 @@ def alpha_beta(board, depth, alpha, beta, maxNode):
     for move in order_moves(board, tt_move):
         board.push(move)
         try:
-            score = alpha_beta(board, depth - 1, alpha, beta, not maxNode)
+            score = alpha_beta(board, depth - 1, alpha, beta, not maxNode, deadline)
         finally:
             board.pop()
 
@@ -162,7 +171,7 @@ def alpha_beta(board, depth, alpha, beta, maxNode):
     return best
 
 
-def find_best_move_alpha_beta(board, depth, *, clear_table=True):
+def find_best_move_alpha_beta(board, depth, *, clear_table=True, deadline = float("inf")):
     """Choose a legal chess.Move for the current player."""
     if depth < 1:
         raise ValueError("Depth must be at least 1.")
@@ -184,9 +193,10 @@ def find_best_move_alpha_beta(board, depth, *, clear_table=True):
     best = alpha if maxNode else beta
 
     for move in order_moves(board, tt_move):
+        check_timeout(deadline)
         board.push(move)
         try:
-            score = alpha_beta(board, depth - 1, alpha, beta, not maxNode)
+            score = alpha_beta(board, depth - 1, alpha, beta, not maxNode, deadline)
         finally:
             board.pop()
 
@@ -206,18 +216,53 @@ def find_best_move_alpha_beta(board, depth, *, clear_table=True):
     return best_move
 
 
-def iterative_deepening(board: chess.Board, max_depth):
+
+def iterative_deepening(
+    board: chess.Board,
+    max_depth,
+    time_limit=3.0
+):
     if max_depth < 1:
         raise ValueError("Depth must be at least 1.")
 
+    if time_limit <= 0:
+        raise ValueError("Time limit must be positive.")
+
+    if board.is_game_over():
+        return None
+
+    start_time = time.perf_counter()
+    deadline = start_time + time_limit
+
     transposition_table.clear()
-    best_move = None
+
+    # Fallback in case depth 1 cannot be completed
+    best_move = next(iter(board.legal_moves))
+    completed_depth = 0
+
     for depth in range(1, max_depth + 1):
-        best_move = find_best_move_alpha_beta(
-            board, depth, clear_table=False
-        )
-        if best_move is None:
+        try:
+            move = find_best_move_alpha_beta(
+                board,
+                depth,
+                clear_table=False,
+                deadline=deadline
+            )
+
+            if move is None:
+                break
+
+            best_move = move
+            completed_depth = depth
+
+        except SearchTimeout:
             break
+
+    elapsed = time.perf_counter() - start_time
+
+    print(f"AI search time: {elapsed:.3f}s")
+    print(f"Completed depth: {completed_depth}")
+    print(f"Cached positions: {len(transposition_table):,}")
 
     return best_move
 

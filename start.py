@@ -1,4 +1,5 @@
 import chess
+from display import display_board
 from human_player import *
 from search import *
 from ai_player import *
@@ -9,28 +10,29 @@ Commands: moves, board, undo, help, quit
 """
 
 def play_game():
-    depth= 5
+    depth= 20
+    time_limit = 5.0
     board = chess.Board()
     human = choose_color()
     print(HELP_TEXT)
 
     while not board.is_game_over():
-        print(board, "\n")
+        display_board(board, human)
         if board.turn == human:
-            move = get_human_move(board)
+            move = get_human_move(board, human)
             if move is None:
                 return
             print(f"You played {board.san(move)}\n")
             board.push(move)
         else:
-            move = make_ai_move(board, depth) 
+            move = make_ai_move(board, depth, time_limit) 
             if move is None:
                 print("Make ai move returned None")
                 return None
             print(f"AI plays {board.san(move)}\n")
             board.push(move)
 
-    print(board)
+    display_board(board, human)
     print("Game over:", board.result())
 
 
