@@ -74,7 +74,7 @@ def store_entry(key, depth, score, flag, best_move):
     )
 
 
-def order_moves(board, tt_move=None):
+def order_moves(board, tt_move=None, *, moves=None):
     def move_score(move):
         # Try the best move from an earlier search first.
         if move == tt_move:
@@ -94,12 +94,93 @@ def order_moves(board, tt_move=None):
 
         return score
 
-    return sorted(board.legal_moves, key=move_score, reverse=True)
+    if moves is None:
+        moves = board.legal_moves
+    return sorted(moves, key=move_score, reverse=True)
+
+
+# Limit ordinary tactical continuations to keep the search manageable.
+# Check evasions are never skipped because of this soft limit.
+MAX_QUIESCENCE_PLY = 8
+
+
+def quiescence(board, alpha, beta, maxNode, deadline=float("inf"), qply=0):
+    """Search tactical continuations beyond the main depth limit.
+
+    All scores remain White-relative, just like alpha_beta().
+    qply is the number of moves beyond the ordinary search horizon.
+    """
+    check_timeout(deadline)
+
+    outcome = board.outcome()
+    if outcome is not None:
+        # Preserve the main search's mate-distance convention at depth 0.
+        # A mate further beyond the horizon is worth slightly less.
+        if outcome.winner == chess.WHITE:
+            return MATE_SCORE - qply
+        if outcome.winner == chess.BLACK:
+            return -MATE_SCORE + qply
+        return 0
+
+    if board.is_check():
+        # Standing pat is illegal while in check. Search every legal evasion,
+        # including quiet king moves and blocking moves, even at the soft cap.
+        best = float("-inf") if maxNode else float("inf")
+        moves = board.legal_moves
+    else:
+        # Standing pat: accept the current evaluation without further captures.
+        best = evaluate_board(board)
+        if maxNode:
+            if best >= beta:
+                return best
+            alpha = max(alpha, best)
+        else:
+            if best <= alpha:
+                return best
+            beta = min(beta, best)
+
+        if qply >= MAX_QUIESCENCE_PLY:
+            return best
+
+        moves = list(board.generate_legal_captures())
+
+        # Capturing promotions are already included. Add quiet promotions
+        # without generating every quiet move in the position.
+        promotion_rank = chess.BB_RANK_8 if board.turn == chess.WHITE else chess.BB_RANK_1
+        pawns = board.pieces_mask(chess.PAWN, board.turn)
+        moves.extend(board.generate_legal_moves(
+            from_mask=pawns,
+            to_mask=promotion_rank & ~board.occupied,
+        ))
+
+    for move in order_moves(board, moves=moves):
+        board.push(move)
+        try:
+            score = quiescence(board, alpha, beta, not maxNode, deadline, qply + 1)
+        finally:
+            # Restore the board even if a deeper search exceeds the deadline.
+            board.pop()
+
+        if maxNode:
+            best = max(best, score)
+            alpha = max(alpha, best)
+        else:
+            best = min(best, score)
+            beta = min(beta, best)
+
+        if alpha >= beta:
+            break
+
+    return best
 
 
 def alpha_beta(board, depth, alpha, beta, maxNode, deadline = float("inf")):
     """Return the best score using minimax, alpha-beta and a TT."""
     check_timeout(deadline)
+
+    # Quiescence handles both terminal checks and tactical leaf evaluation.
+    if depth <= 0:
+        return quiescence(board, alpha, beta, maxNode, deadline)
 
     # Check actual game-ending conditions before accepting cached scores.
     outcome = board.outcome()
@@ -109,10 +190,6 @@ def alpha_beta(board, depth, alpha, beta, maxNode, deadline = float("inf")):
         if outcome.winner == chess.BLACK:
             return -MATE_SCORE - depth
         return 0
-
-    # Material evaluation is cheap; avoid hashing ordinary leaf nodes.
-    if depth <= 0:
-        return evaluate_board(board)
 
     alpha_original = alpha
     beta_original = beta
@@ -273,4 +350,5 @@ alphaBeta = alpha_beta
 # Note: Like a basic chess-engine TT, this key does not encode the
 # full repetition history. Outcome checks still recognize actual terminal
 # draws, but cached nonterminal scores may depend on a different path.
+
 
